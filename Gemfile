@@ -52,3 +52,7 @@ group :development, :test do
 
   gem "factory_bot_rails", "~> 6.5.1"
 end
+
+group :test do
+  gem "database_cleaner-active_record"
+end
