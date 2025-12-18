@@ -59,4 +59,5 @@ end
 group :test do
   gem "database_cleaner-active_record"
   gem "rswag-specs", "~> 2.17.0"
+  gem "simplecov", require: false
 end
