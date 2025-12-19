@@ -23,7 +23,7 @@
 # these configuration options.
 #
 
-class MyCookieResolver < ActiveRecord::Middleware::DatabaseSelector::Resolver
+class MyCookieResolver < ActiveRecord::Middleware::DatabaseSelector::Resolver::Session
   def self.call(request)
     new(request.cookies)
   end
