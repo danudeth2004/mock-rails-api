@@ -1,0 +1,145 @@
+services:
+  rails:
+    build: .
+    ports:
+      - "3000:80"
+    volumes:
+      - .:/rails
+      - bundle:/usr/local/bundle Odd$G@ng
+    env_file:
+      - .env
+    environment:
+      - DATABASE_HOST=postgres_primary
+      - SECRET_KEY_BASE=eec57a9266cc24b34bac42804c3184176bc83a725b1eece8ad20b413c67f89f6a4c6be50e91919280c423e8aa962383f8a3c676b9c3c40611449410dee3c7e27
+    depends_on:
+      postgres_primary:
+        condition: service_healthy
+      postgres_secondary:
+        condition: service_healthy
+    networks:
+      - postgres-network
+  postgres_primary:
+    image: postgres:17.2-alpine
+    container_name: rails_mock_primary_db
+    environment:
+      POSTGRES_USER: ${DATABASE_USERNAME}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_DB: ${DATABASE_NAME}
+    command: |
+      bash -c "
+      # Create init script
+      cat > /docker-entrypoint-initdb.d/init-replication.sh <<'EOF'
+      #!/bin/bash
+      set -e
+      echo 'Setting up replication and read-only user...'
+
+      # Create replication user
+      psql -v ON_ERROR_STOP=1 --username \"\$$POSTGRES_USER\" --dbname \"\$$POSTGRES_DB\" <<-EOSQL
+          -- Create replication user
+          CREATE ROLE replicator WITH REPLICATION PASSWORD 'replicator_password' LOGIN;
+
+          -- Create read-only user
+          CREATE ROLE \${DATABASE_READONLY_USERNAME} WITH LOGIN PASSWORD '\${DATABASE_READONLY_PASSWORD}';
+
+          -- Grant connect privilege
+          GRANT CONNECT ON DATABASE \"\$$POSTGRES_DB\" TO \${DATABASE_READONLY_USERNAME};
+
+          -- Grant usage on schema
+          GRANT USAGE ON SCHEMA public TO \${DATABASE_READONLY_USERNAME};
+
+          -- Grant select on all existing tables
+          GRANT SELECT ON ALL TABLES IN SCHEMA public TO \${DATABASE_READONLY_USERNAME};
+
+          -- Grant select on all future tables
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO \${DATABASE_READONLY_USERNAME};
+
+          -- Grant select on all sequences (for reading sequence values)
+          GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO \${DATABASE_READONLY_USERNAME};
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON SEQUENCES TO \${DATABASE_READONLY_USERNAME};
+      EOSQL
+
+      # Configure pg_hba.conf for replication and read-only access
+      echo 'host    replication     replicator      0.0.0.0/0               md5' >> \"\$$PGDATA/pg_hba.conf\"
+      echo 'host    all             \${DATABASE_READONLY_USERNAME}      0.0.0.0/0               md5' >> \"\$$PGDATA/pg_hba.conf\"
+
+      echo 'Replication and read-only user configured'
+      EOF
+      chmod +x /docker-entrypoint-initdb.d/init-replication.sh
+
+      # Start PostgreSQL with replication settings
+      exec docker-entrypoint.sh postgres \
+        -c wal_level=replica \
+        -c hot_standby=on \
+        -c max_wal_senders=10 \
+        -c max_replication_slots=10 \
+        -c hot_standby_feedback=on
+      "
+    volumes:
+      - postgres-primary-data:/var/lib/postgresql/data
+    ports:
+      - "${DATABASE_PRIMARY_PORT}:5432"
+    networks:
+      - postgres-network
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=${DATABASE_PASSWORD} pg_isready -U ${DATABASE_USERNAME} -d ${DATABASE_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres_secondary:
+    image: postgres:17.2-alpine
+    container_name: rails_mock_secondary_db
+    environment:
+      POSTGRES_USER: ${DATABASE_USERNAME}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      PGPASSWORD: replicator_password
+    entrypoint: |
+      bash -c "
+      until pg_isready -h postgres_primary -p 5432 -U ${DATABASE_USERNAME}; do
+        echo 'Waiting for primary to be ready...'
+        sleep 2
+      done
+
+      # Wait a bit more to ensure replication user is created
+      sleep 10
+
+      if [ ! -s '/var/lib/postgresql/data/PG_VERSION' ]; then
+        echo 'Setting up replication from primary...'
+        rm -rf /var/lib/postgresql/data/*
+        until PGPASSWORD=replicator_password pg_basebackup -h postgres_primary -D /var/lib/postgresql/data -U replicator -v -P; do
+          echo 'Retrying pg_basebackup...'
+          sleep 5
+        done
+
+        cat > /var/lib/postgresql/data/postgresql.auto.conf <<EOF
+      primary_conninfo = 'host=postgres_primary port=5432 user=replicator password=replicator_password'
+      EOF
+        touch /var/lib/postgresql/data/standby.signal
+        chmod 700 /var/lib/postgresql/data
+      fi
+
+      exec docker-entrypoint.sh postgres -c hot_standby=on
+      "
+    volumes:
+      - postgres-secondary-data:/var/lib/postgresql/data
+    ports:
+      - "${DATABASE_SECONDARY_PORT}:5432"
+    depends_on:
+      postgres_primary:
+        condition: service_healthy
+    networks:
+      - postgres-network
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=${DATABASE_PASSWORD} pg_isready -U ${DATABASE_USERNAME} -d ${DATABASE_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres-primary-data:
+  postgres-secondary-data:
+  bundle:
+
+networks:
+  postgres-network:
+    driver: bridge

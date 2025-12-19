@@ -38,6 +38,8 @@ gem "rack-cors", "~>3.0.0"
 gem "rswag-api", "~> 2.17.0"
 gem "rswag-ui", "~> 2.17.0"
 
+gem "dotenv-rails"
+
 group :development, :test do
   # See https://guides.rubyonrails.org/debugging_rails_applications.html#debugging-with-the-debug-gem
   gem "debug", platforms: %i[ mri windows ], require: "debug/prelude"
